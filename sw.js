@@ -1,5 +1,5 @@
 // Garde l'interface disponible ; les données viennent toujours de Google (jamais mises en cache).
-const CACHE = 'mes-comptes-1';
+const CACHE = 'mes-comptes-2';
 const FICHIERS = ['./', 'index.html', 'style.css', 'config.js', 'sheets.js', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FICHIERS))); self.skipWaiting(); });
 self.addEventListener('activate', e => {

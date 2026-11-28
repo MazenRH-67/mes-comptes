@@ -17,6 +17,10 @@ try {
   if (j) { jeton = j.t; expire = j.x; }
 } catch (e) { /* ancien format */ }
 
+/* Les abonnements annuels sont rangés à part (Mois = « annuel ») : le Bilan ne les compte pas. */
+const ANNUEL = 'annuel';
+const valide = (m, v) => m === ANNUEL ? (!v || v.c === 'n') : /^\d{4}-\d{2}$/.test(m) && (!v || !!RUBRIQUES[v.c]);
+
 class Reconnexion extends Error {}
 class ChoixFichier extends Error {}
 
@@ -138,8 +142,8 @@ function interpreter(valeurs) {
   Object.keys(RUBRIQUES).forEach(k => { code[RUBRIQUES[k]] = k; });
   const mois = {}, rang = {}, sansId = [];
   valeurs.forEach((l, i) => {
-    const m = moisDe(l[0]), c = code[l[1]];
-    if (!/^\d{4}-\d{2}$/.test(m) || !c) return;
+    const m = moisDe(l[0]), c = m === ANNUEL ? 'n' : code[l[1]];
+    if ((m !== ANNUEL && !/^\d{4}-\d{2}$/.test(m)) || !c) return;
     let id = String(l[8] || '');
     if (!id || id in rang) { id = crypto.randomUUID(); sansId.push([i + 1, id]); }
     rang[id] = i + 1; // numéro de ligne à partir de 0, l'en-tête étant la ligne 0
@@ -176,8 +180,9 @@ async function lire() {
 /* Les valeurs sont envoyées typées : un libellé commençant par « = » reste du texte. */
 function cellules(m, id, v) {
   const texte = s => ({ userEnteredValue: s ? { stringValue: String(s).slice(0, 200) } : undefined, userEnteredFormat: { numberFormat: { type: 'TEXT' } } });
-  const rubrique = texte(RUBRIQUES[v.c]);
-  rubrique.dataValidation = { condition: { type: 'ONE_OF_LIST', values: Object.values(RUBRIQUES).map(x => ({ userEnteredValue: x })) }, showCustomUi: true };
+  const annuel = v.c === 'n';
+  const rubrique = texte(annuel ? 'Annuels' : RUBRIQUES[v.c]);
+  if (!annuel) rubrique.dataValidation = { condition: { type: 'ONE_OF_LIST', values: Object.values(RUBRIQUES).map(x => ({ userEnteredValue: x })) }, showCustomUi: true };
   return {
     values: [
       texte(m),
@@ -185,7 +190,7 @@ function cellules(m, id, v) {
       { userEnteredValue: v.j ? { numberValue: v.j } : undefined, userEnteredFormat: { numberFormat: { type: 'NUMBER', pattern: '0' } } },
       texte(v.l),
       { userEnteredValue: { numberValue: Number(v.a) || 0 }, userEnteredFormat: { numberFormat: { type: 'CURRENCY', pattern: '#,##0.00 €' } } },
-      { userEnteredValue: { boolValue: v.d === true }, dataValidation: { condition: { type: 'BOOLEAN' } } },
+      annuel ? {} : { userEnteredValue: { boolValue: v.d === true }, dataValidation: { condition: { type: 'BOOLEAN' } } },
       texte(v.fin),
       texte(v.k),
       texte(id)
@@ -198,7 +203,7 @@ function ajout(gid, rows) { return { appendCells: { sheetId: gid, rows, fields: 
 
 /** Ajoute, modifie ou supprime (v = null) une entrée. */
 async function ecrire(m, id, v) {
-  if (!/^\d{4}-\d{2}$/.test(m) || !id || (v && !RUBRIQUES[v.c])) throw new Error('Entrée invalide');
+  if (!valide(m, v) || !id) throw new Error('Entrée invalide');
   const c = await trouverClasseur();
   const ligne = interpreter(await lignes()).rang[id];
   if (v && ligne !== undefined) {
@@ -209,6 +214,21 @@ async function ecrire(m, id, v) {
     // La ligne est vidée et non retirée : les autres lignes ne bougent pas pendant qu'un autre appareil écrit.
     await modifier([{ updateCells: { range: { sheetId: c.gid, startRowIndex: ligne, endRowIndex: ligne + 1, startColumnIndex: 0, endColumnIndex: 9 }, fields: 'userEnteredValue' } }]);
   }
+  return lire();
+}
+
+/** Marque ou démarque des dépenses fixes comme abonnements : seule la colonne « Type » change. */
+async function marquer(choix) {
+  const c = await trouverClasseur();
+  const rang = interpreter(await lignes()).rang;
+  const requetes = choix.filter(([id]) => rang[id] !== undefined).map(([id, actif]) => ({
+    updateCells: {
+      start: { sheetId: c.gid, rowIndex: rang[id], columnIndex: 7 },
+      rows: [{ values: [actif ? { userEnteredValue: { stringValue: 'abo' } } : {}] }],
+      fields: 'userEnteredValue'
+    }
+  }));
+  if (requetes.length) await modifier(requetes);
   return lire();
 }
 

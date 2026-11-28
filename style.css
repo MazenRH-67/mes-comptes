@@ -74,3 +74,15 @@ li.done .name,li.done .amt{color:var(--muted);font-weight:400}
 .year td,.year th{padding:8px 0 8px 10px;white-space:nowrap}
 .year td:first-child,.year th:first-child{padding-left:0}
 .picker-dialog,.picker-dialog-bg{z-index:20000!important}
+.views{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin-top:10px;padding:4px;background:var(--card);border:1px solid var(--line);border-radius:12px}
+.views button{min-height:40px;border-radius:8px;font-weight:600;font-size:.9rem}
+.views button[aria-pressed="true"]{background:var(--bal);color:var(--on-bal)}
+.titre{font:700 1.05rem var(--display);margin:6px 0 0}
+ul+.titre,ul~.titre{margin-top:22px}
+.alert{border-color:var(--warn);margin:10px 0 14px}
+.alert>b{color:var(--warn)}
+.oubli{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:8px 0}
+.row.annuel{padding-left:14px}
+.name small.calme{color:var(--muted)}
+.sheet label.choix{margin:0;border-top:1px solid var(--line)}
+.choix span:nth-of-type(1){flex:1}

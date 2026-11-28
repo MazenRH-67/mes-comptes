@@ -37,7 +37,7 @@ function status(){
 }
 function apply(state){
   months=state||{};
-  if(!cur){const k=Object.keys(months).sort();cur=months[today]?today:(k.filter(m=>m<=today).pop()||k[0]||today)}
+  if(!cur){const k=Object.keys(months).filter(m=>m!==ANNUEL).sort();cur=months[today]?today:(k.filter(m=>m<=today).pop()||k[0]||today)}
   ready=true;
 }
 function traiter(err){
@@ -52,19 +52,180 @@ function avecAcces(action){
   connecter().then(()=>{besoin=null;failed='';action()},
     ()=>{besoin='connexion';failed='Modification non enregistrée : reconnectez-vous puis recommencez.';render()});
 }
-function save(m,id,val){
+/* Une écriture : affichage immédiat, puis envoi à la suite des précédentes. */
+function envoyer(modifs,ecriture){
   avecAcces(()=>{
-    (pending[m]=pending[m]||{})[id]=val; saving++; version++; failed=''; render();
+    for(const [m,id,val] of modifs)(pending[m]=pending[m]||{})[id]=val;
+    saving++; version++; failed=''; render();
     chain=chain.then(async()=>{
       let state=null;
-      try{ state=await ecrire(m,id,val); }
+      try{ state=await ecriture(); }
       catch(err){ traiter(err); failed='Modification non enregistrée. Vérifiez la connexion et recommencez.'; }
-      if(pending[m]&&pending[m][id]===val)delete pending[m][id];
+      for(const [m,id,val] of modifs)if(pending[m]&&pending[m][id]===val)delete pending[m][id];
       if(state)apply(state);
       saving--; version++; render();
     });
   });
   render();
+}
+/* « marques » : autres lignes dont la marque « abonnement » doit suivre. */
+function save(m,id,val,marques=[]){
+  envoyer([[m,id,val],...marques.map(([mm,e,actif])=>[mm,e.id,avecMarque(e,actif)])],async()=>{
+    const state=await ecrire(m,id,val);
+    return marques.length?marquer(marques.map(([,e,actif])=>[e.id,actif])):state;
+  });
+}
+
+/* ---------- Abonnements ---------- */
+const norme=s=>String(s||'').trim().toLowerCase();
+const centimes=e=>Math.round((+e.a||0)*100);
+const estAbo=e=>e.c==='f'&&e.k==='abo';
+const fixes=m=>entries(m).filter(e=>e.c==='f');
+const avecMarque=(e,actif)=>{const {id,...v}=e;return {...v,k:actif?'abo':null}};
+const moisSaisis=()=>Object.keys(months).filter(m=>m!==ANNUEL).sort();
+/* La même dépense dans un autre mois : même libellé, puis même jour, puis montant le plus proche. */
+function jumeau(e,liste){
+  let c=liste.filter(x=>norme(x.l)===norme(e.l));
+  const jour=c.filter(x=>x.j===e.j); if(jour.length)c=jour;
+  return c.sort((a,b)=>Math.abs(a.a-e.a)-Math.abs(b.a-e.a))[0]||null;
+}
+function suivre(m,e,actif){
+  return moisSaisis().filter(x=>x!==m).map(x=>{const j=jumeau(e,fixes(x));return j&&estAbo(j)!==actif?[x,j,actif]:null}).filter(Boolean);
+}
+function manquants(de,vers){
+  if(!months[de]||!months[vers])return [];
+  const present=fixes(vers);
+  return entries(de).filter(e=>estAbo(e)&&!(e.fin&&e.fin<vers)&&!jumeau(e,present));
+}
+/* Prochaine échéance d'un abonnement annuel. */
+function echeance(e){
+  if(!e.fin)return null;
+  const [y,mo]=e.fin.split('-').map(Number), t=new Date(), auj=new Date(t.getFullYear(),t.getMonth(),t.getDate());
+  const le=an=>new Date(an,mo-1,Math.min(e.j||1,new Date(an,mo,0).getDate()));
+  let an=y; while(le(an)<auj)an++;
+  const date=le(an);
+  return {date,jours:Math.round((date-auj)/864e5)};
+}
+const jourLong=d=>d.toLocaleDateString('fr-FR',{day:'numeric',month:'long',year:'numeric'});
+const delai=n=>n===0?'aujourd\'hui':n===1?'demain':'dans '+n+' jours';
+const annuels=()=>entries(ANNUEL).map(e=>({...e,proche:echeance(e)}))
+  .sort((a,b)=>(a.proche?a.proche.date:Infinity)-(b.proche?b.proche.date:Infinity));
+
+function alerteAnnuels(){
+  const proches=annuels().filter(e=>e.proche&&e.proche.jours<=30);
+  if(!proches.length)return null;
+  return h('section',{class:'card alert'},h('b',{},'Renouvellement proche'),
+    ...proches.map(e=>h('div',{},e.l+' : '+eur(centimes(e))+', '+delai(e.proche.jours)+' ('+jourLong(e.proche.date)+')')));
+}
+
+function renderAbos(main){
+  const source=months[cur]?cur:moisSaisis().filter(m=>m<cur).pop();
+  const abos=source?entries(source).filter(estAbo).sort((a,b)=>(a.j||99)-(b.j||99)||String(a.l).localeCompare(String(b.l),'fr')):[];
+  const ans=annuels();
+  const somme=l=>l.reduce((s,e)=>s+centimes(e),0);
+  const mensuel=somme(abos), durables=somme(abos.filter(e=>!(e.fin&&e.fin<=source))), parAn=durables*12+somme(ans);
+
+  const resume=h('section',{class:'card'},
+    h('div',{class:'lbl'},'Abonnements mensuels'+(source?' – '+nom(source).toLowerCase():'')),
+    h('div',{class:'big'},eur(mensuel)),
+    h('div',{class:'lbl'},'Dont déjà passés en banque : '+eur(somme(abos.filter(e=>e.d)))),
+    h('table',{},h('tbody',{},
+      h('tr',{},h('td',{},'Sur un an, annuels compris'),h('td',{class:'bal'},eur(parAn))),
+      h('tr',{},h('td',{},'Soit en moyenne par mois'),h('td',{},eur(Math.round(parAn/12)))))),
+    source&&source!==cur?h('p',{class:'lbl'},nom(cur)+' n\'est pas encore préparé : voici '+nom(source).toLowerCase()+'.'):null);
+
+  const avant=source?fixes(shift(source,-1)):[];
+  const ul=h('ul',{},...abos.map(e=>{
+    const j=jumeau(e,avant), change=j&&centimes(j)!==centimes(e);
+    return h('li',{class:e.d?'done':''},
+      h('label',{class:'chk'},h('input',{type:'checkbox',id:'s-'+e.id,checked:!!e.d,'aria-label':'Passé en banque : '+e.l,
+        onchange:ev=>{const {id,...v}=e;save(source,id,{...v,d:ev.target.checked})}})),
+      h('button',{class:'row',onclick:()=>edit(e,false,source)},
+        h('span',{class:'day'},e.j?String(e.j):''),
+        h('span',{class:'name'},e.l||'Sans libellé',
+          change?h('small',{},nom(shift(source,-1))+' : '+eur(centimes(j))):null,
+          e.fin?h('small',{},'dernier prélèvement : '+nom(e.fin)):null),
+        h('span',{class:'amt'},eur(centimes(e)))));
+  }));
+  if(!abos.length)ul.append(h('li',{class:'empty'},'Aucun abonnement choisi. Touchez « Choisir mes abonnements ».'));
+
+  const droite=h('section',{},h('h2',{class:'titre'},'Chaque mois'),ul,
+    source&&fixes(source).length?h('button',{class:'ghost wide',onclick:()=>choisir(source)},'Choisir mes abonnements'):null);
+
+  const oublis=[];
+  if(source===cur){
+    for(const e of manquants(shift(cur,-1),cur))oublis.push([e,cur]);
+    for(const e of manquants(cur,shift(cur,1)))oublis.push([e,shift(cur,1)]);
+  }
+  if(oublis.length)droite.append(h('section',{class:'card alert'},
+    h('b',{},'À reporter'),
+    ...oublis.map(([e,cible])=>h('div',{class:'oubli'},
+      h('span',{},e.l+' ('+eur(centimes(e))+') n\'est pas dans '+nom(cible).toLowerCase()+'.'),
+      h('button',{class:'ghost',onclick:()=>{const {id,...v}=e;save(cible,crypto.randomUUID(),{...v,d:false})}},'Ajouter'))),
+    h('div',{class:'lbl'},'Résilié ? Indiquez son « mois du dernier prélèvement ».')));
+
+  const ulA=h('ul',{},...ans.map(e=>h('li',{},
+    h('button',{class:'row annuel',onclick:()=>editAnnuel(e)},
+      h('span',{class:'name'},e.l||'Sans libellé',
+        e.proche?h('small',{class:e.proche.jours<=30?'':'calme'},'renouvellement le '+jourLong(e.proche.date)+(e.proche.jours<=30?' ('+delai(e.proche.jours)+')':'')):h('small',{},'date à indiquer')),
+      h('span',{class:'amt'},eur(centimes(e)))))));
+  if(!ans.length)ulA.append(h('li',{class:'empty'},'Aucun abonnement annuel.'));
+  droite.append(h('h2',{class:'titre'},'Chaque année'),ulA,
+    h('p',{class:'lbl'},'Non comptés dans le solde : le jour du prélèvement, ajoutez-le au mois en « Autre dépense ».'),
+    h('button',{class:'ghost wide',onclick:()=>editAnnuel({})},'+ Abonnement annuel'));
+
+  main.append(h('div',{class:'grid'},resume,droite));
+}
+
+/* Cocher d'un coup les dépenses fixes qui sont des abonnements. */
+function choisir(m){
+  const f=$('sheet'); f.textContent='';
+  const liste=fixes(m).sort((a,b)=>String(a.l).localeCompare(String(b.l),'fr'));
+  const cases=liste.map(e=>[e,h('input',{type:'checkbox',id:'k-'+e.id,checked:estAbo(e)})]);
+  f.append(h('h2',{},'Mes abonnements'),
+    h('p',{class:'lbl'},'Cochez les dépenses fixes qui sont des abonnements.'),
+    ...cases.map(([e,box])=>h('label',{class:'inline choix'},box,h('span',{},e.l||'Sans libellé'),h('span',{class:'amt'},eur(centimes(e))))),
+    h('div',{class:'actions'},h('button',{type:'button',class:'ghost',onclick:close},'Annuler'),h('button',{class:'primary'},'Valider')));
+  f.onsubmit=ev=>{
+    ev.preventDefault(); close();
+    const marques=new Map();
+    for(const [e,box] of cases){
+      if(box.checked===estAbo(e))continue;
+      for(const x of [[m,e,box.checked],...suivre(m,e,box.checked)])marques.set(x[1].id,x);
+    }
+    const l=[...marques.values()];
+    if(l.length)envoyer(l.map(([mm,e,actif])=>[mm,e.id,avecMarque(e,actif)]),()=>marquer(l.map(([,e,actif])=>[e.id,actif])));
+  };
+  $('veil').hidden=false;
+}
+
+function montant(texte){const raw=texte.replace(/[\s€]/g,'').replace(',','.');const a=Number(raw);return raw&&isFinite(a)?Math.round(a*100)/100:null}
+
+function editAnnuel(entry){
+  const isNew=!entry.id, f=$('sheet'); f.textContent='';
+  const lab=h('input',{id:'y-l',value:entry.l||'',autocomplete:'off'});
+  const amt=h('input',{id:'y-a',inputmode:'decimal',value:entry.a!=null?String(entry.a).replace('.',','):'',autocomplete:'off'});
+  const p=entry.proche, iso=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+  const date=h('input',{id:'y-d',type:'date',value:p?iso(p.date):''});
+  const err=h('p',{id:'err',role:'alert'});
+  const del=isNew?null:h('button',{type:'button',class:'ghost del',onclick:ev=>{
+    if(ev.target.dataset.sure){save(ANNUEL,entry.id,null);close()}
+    else{ev.target.dataset.sure='1';ev.target.textContent='Confirmer la suppression'}}},'Supprimer');
+  f.append(h('h2',{},isNew?'Abonnement annuel':'Modifier'),
+    h('label',{for:'y-l'},'Libellé'),lab,h('label',{for:'y-a'},'Montant par an, en euros'),amt,
+    h('label',{for:'y-d'},'Date du prochain renouvellement'),date,err,
+    h('div',{class:'actions'},del,h('button',{type:'button',class:'ghost',onclick:close},'Annuler'),h('button',{class:'primary'},'Enregistrer')));
+  f.onsubmit=ev=>{
+    ev.preventDefault();
+    const a=montant(amt.value);
+    if(!lab.value.trim()){err.textContent='Indiquez un libellé.';return}
+    if(a===null){err.textContent='Indiquez un montant, par exemple 49,90.';return}
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(date.value)){err.textContent='Indiquez la date du prochain renouvellement.';return}
+    close();
+    save(ANNUEL,entry.id||crypto.randomUUID(),{c:'n',l:lab.value.trim(),a,j:Number(date.value.slice(8)),d:false,fin:date.value.slice(0,7),k:'abo'});
+  };
+  $('veil').hidden=false;
+  if(isNew)lab.focus();
 }
 let reading=false;
 async function refresh(){
@@ -110,12 +271,15 @@ function render(){
   if(!ready){main.textContent=''; if(besoin)main.append(panneau()); return}
   main.textContent='';
   if(besoin)main.append(panneau());
-  $('toggle').hidden=false;
-  $('toggle').textContent=view==='mois'?"Bilan de l'année":'Retour au mois';
-  $('title').textContent=view==='mois'?nom(cur):'Année '+cur.slice(0,4);
+  $('views').hidden=false;
+  for(const b of $('views').children)b.setAttribute('aria-pressed',String(b.dataset.v===view));
+  $('title').textContent=view==='annee'?'Année '+cur.slice(0,4):nom(cur);
   const exists=!!months[cur];
   $('add').hidden=!(view==='mois'&&exists);
   if(view==='annee')return renderYear(main);
+  if(view==='abos')return renderAbos(main);
+  const alerte=alerteAnnuels();
+  if(alerte)main.append(alerte);
   if(!exists)return renderMissing(main);
 
   const t=totals(cur);
@@ -187,9 +351,9 @@ function prepare(source,target,carry,btn){
 }
 
 function close(){$('veil').hidden=true}
-function edit(entry,isNew){
+function edit(entry,isNew,mois){
   isNew=isNew||!entry.id;
-  const m=cur, f=$('sheet'); f.textContent='';
+  const m=mois||cur, f=$('sheet'); f.textContent='';
   const field=(id,label,el)=>[h('label',{for:id},label),el];
   const lab=h('input',{id:'f-l',value:entry.l||'',autocomplete:'off'});
   const amt=h('input',{id:'f-a',inputmode:'decimal',value:entry.a!=null?String(entry.a).replace('.',','):'',autocomplete:'off'});
@@ -198,14 +362,16 @@ function edit(entry,isNew){
   sel.value=entry.c;
   const fin=h('input',{id:'f-fin',type:'month',value:entry.fin||''});
   const finBox=h('div',{},...field('f-fin','Mois du dernier prélèvement (facultatif)',fin));
-  const sync=()=>{finBox.hidden=!(sel.value==='p'||sel.value==='f')}; sel.onchange=sync; sync();
+  const abo=h('input',{type:'checkbox',id:'f-abo',checked:entry.k==='abo'});
+  const aboBox=h('label',{class:'inline'},abo,'C\'est un abonnement');
+  const sync=()=>{finBox.hidden=!(sel.value==='p'||sel.value==='f');aboBox.hidden=sel.value!=='f'}; sel.onchange=sync; sync();
   const done=h('input',{type:'checkbox',id:'f-d',checked:!!entry.d});
   const err=h('p',{id:'err',role:'alert'});
   const del=isNew?null:h('button',{type:'button',class:'ghost del',onclick:ev=>{
     if(ev.target.dataset.sure){save(m,entry.id,null);close()}
     else{ev.target.dataset.sure='1';ev.target.textContent='Confirmer la suppression'}}},'Supprimer');
   f.append(h('h2',{},isNew?'Ajouter':'Modifier'),
-    ...field('f-c','Rubrique',sel),...field('f-l','Libellé',lab),...field('f-a','Montant en euros',amt),...field('f-j','Jour du mois',day),finBox,
+    ...field('f-c','Rubrique',sel),...field('f-l','Libellé',lab),...field('f-a','Montant en euros',amt),...field('f-j','Jour du mois',day),finBox,aboBox,
     h('label',{class:'inline'},done,'Passé en banque'),err,
     h('div',{class:'actions'},del,h('button',{type:'button',class:'ghost',onclick:close},'Annuler'),h('button',{class:'primary'},'Enregistrer')));
   f.onsubmit=ev=>{
@@ -215,18 +381,21 @@ function edit(entry,isNew){
     if(!lab.value.trim()){err.textContent='Indiquez un libellé.';return}
     if(!raw||!isFinite(a)){err.textContent='Indiquez un montant, par exemple 12,50.';return}
     if(j!==null&&!(Number.isInteger(j)&&j>=1&&j<=31)){err.textContent='Le jour doit être compris entre 1 et 31.';return}
-    const v={c:sel.value,l:lab.value.trim(),a:Math.round(a*100)/100,j,d:done.checked,fin:null,k:entry.k||null};
+    const marque=sel.value==='f'&&abo.checked;
+    const v={c:sel.value,l:lab.value.trim(),a:Math.round(a*100)/100,j,d:done.checked,fin:null,k:marque?'abo':entry.k==='abo'?null:entry.k||null};
     if(!finBox.hidden&&/^\d{4}-\d{2}$/.test(fin.value))v.fin=fin.value;
     cat=v.c; close();
-    save(m,entry.id||crypto.randomUUID(),v);
+    /* La marque « abonnement » suit la même dépense dans les autres mois. */
+    const suite=marque!==(entry.k==='abo')&&v.c==='f'?suivre(m,isNew?v:entry,marque):[];
+    save(m,entry.id||crypto.randomUUID(),v,suite);
   };
   $('veil').hidden=false;
   if(isNew&&!entry.l)lab.focus();
 }
 
-$('prev').onclick=()=>{if(!ready)return;cur=shift(cur,view==='mois'?-1:-12);render()};
-$('next').onclick=()=>{if(!ready)return;cur=shift(cur,view==='mois'?1:12);render()};
-$('toggle').onclick=()=>{view=view==='mois'?'annee':'mois';render()};
+$('prev').onclick=()=>{if(!ready)return;cur=shift(cur,view==='annee'?-12:-1);render()};
+$('next').onclick=()=>{if(!ready)return;cur=shift(cur,view==='annee'?12:1);render()};
+for(const b of $('views').children)b.onclick=()=>{view=b.dataset.v;render()};
 $('add').onclick=()=>edit({c:cat,j:cur===today?now.getDate():null,d:false});
 $('veil').onclick=e=>{if(e.target===$('veil'))close()};
 document.addEventListener('keydown',e=>{if(e.key==='Escape')close()});
